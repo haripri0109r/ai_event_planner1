@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { LLMError, type LLMClient, type LLMRequest } from "./types";
 
-const DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b";
+const DEFAULT_MODEL = "llama-3.3-70b-versatile";
 const TIMEOUT_MS = 30_000;
 
 const GroqResponseSchema = z.object({
@@ -19,8 +19,8 @@ const GroqResponseSchema = z.object({
 });
 
 /**
- * Groq OpenAI-compatible chat completions client. The key is sent in the
- * Authorization header and never logged or echoed in errors.
+ * Groq OpenAI-compatible chat completions client. The key is read only on the
+ * server, sent in the Authorization header, and never logged or echoed in errors.
  */
 export class GroqLLMClient implements LLMClient {
   readonly mode = "ai" as const;
@@ -30,7 +30,7 @@ export class GroqLLMClient implements LLMClient {
     private readonly apiKey: string,
     model?: string
   ) {
-    this.model = model?.trim() || DEFAULT_GROQ_MODEL;
+    this.model = model?.trim() || DEFAULT_MODEL;
   }
 
   async generate(request: LLMRequest, signal?: AbortSignal): Promise<string> {
@@ -38,57 +38,50 @@ export class GroqLLMClient implements LLMClient {
     const timeout = AbortSignal.timeout(TIMEOUT_MS);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
 
-    let response: Response | null = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        response = await fetch(url, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${this.apiKey}`,
-          },
-          body: JSON.stringify({
-            model: this.model,
-            messages: [
-              { role: "system", content: request.system },
-              { role: "user", content: request.user },
-            ],
-            response_format: { type: "json_object" },
-            temperature: 0.3,
-            max_tokens: 4096,
-          }),
-          signal: combined,
-          cache: "no-store",
-        });
-      } catch {
-        throw new LLMError(
-          `${request.agent} call timed out or failed to connect.`,
-          true
-        );
-      }
-
-      if (response.status !== 429 || attempt === 2) {
-        break;
-      }
-
-      const retryAfterSec = Number(response.headers.get("retry-after") || "3");
-      const delayMs = Math.min(
-        10_000,
-        Math.max(2_000, Number.isFinite(retryAfterSec) ? retryAfterSec * 1000 : 3_000)
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${this.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: this.model,
+          messages: [
+            { role: "system", content: request.system },
+            { role: "user", content: request.user },
+          ],
+          temperature: 0.3,
+          max_tokens: 4096,
+          response_format: { type: "json_object" },
+        }),
+        signal: combined,
+        cache: "no-store",
+      });
+    } catch {
+      throw new LLMError(
+        `${request.agent} call timed out or failed to connect.`,
+        true
       );
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
 
-    if (!response || !response.ok) {
-      const status = response?.status ?? 500;
-      const retryable = status === 429 || status >= 500;
+    if (!response.ok) {
+      const retryable = response.status === 429 || response.status >= 500;
       throw new LLMError(
-        `${request.agent} call failed with HTTP ${status}.`,
+        `${request.agent} call failed with HTTP ${response.status}.`,
         retryable
       );
     }
 
-    const parsed = GroqResponseSchema.safeParse(await response.json());
+    let json: unknown;
+    try {
+      json = await response.json();
+    } catch {
+      throw new LLMError(`${request.agent} returned invalid JSON.`, true);
+    }
+
+    const parsed = GroqResponseSchema.safeParse(json);
     const text = parsed.success
       ? (parsed.data.choices?.[0]?.message?.content ?? "")
       : "";

@@ -103,18 +103,23 @@ Coverage: budget sum, negative and non-numeric rejection, rounding remainder to 
 
 ## Environment variables
 
+Provider order: **Groq** (`GROQ_API_KEY`), then **Gemini** (`GEMINI_API_KEY`), then deterministic **demo** mode if neither is available.
+
 | Name | Required | Purpose |
 | --- | --- | --- |
-| `GEMINI_API_KEY` | No | Enables real AI agents. Without it, DEMO MODE runs. |
-| `GEMINI_MODEL` | No | Model override. Defaults to `gemini-2.5-flash`. Check Google's current model list. |
-| `AUTH_USERNAME` / `AUTH_PASSWORD` | Yes in production | Sign-in credentials. |
+| `GROQ_API_KEY` | No | Primary LLM provider (Groq OpenAI-compatible API). |
+| `GROQ_MODEL` | No | Groq model override. Defaults to `llama-3.3-70b-versatile`. |
+| `GEMINI_API_KEY` | No | Fallback AI provider if Groq is unset or fails. Without either key, demo mode runs. |
+| `GEMINI_MODEL` | No | Gemini model override. Defaults to `gemini-2.5-flash`. Check Google's current model list. |
+| `DATABASE_URL` | Yes | Postgres connection string (e.g. Neon or Vercel Postgres) for user accounts. |
 | `AUTH_SECRET` | Yes in production | At least 32 random characters, for example `openssl rand -base64 48`. |
 
 ## Deployment (Vercel)
 
-1. Push the repository to a public GitHub repo. Do not commit `.env*`.
-2. Import it in Vercel and add the environment variables above.
-3. Deploy, then open the URL in an incognito window and check the sign-in, the splash, and a full run.
+1. Install the Vercel CLI (`npm i -g vercel`) or use `npx vercel`.
+2. Link the project by running `npx vercel link`.
+3. Set the environment variables above (`GROQ_API_KEY`, `GEMINI_API_KEY`, `DATABASE_URL`, `AUTH_SECRET`, and optional model overrides) in the Vercel dashboard or with `npx vercel env add <NAME> production`.
+4. Deploy to production with `npx vercel --prod`, then open the URL in a private window and verify sign-up, login, and a full run.
 
 Live URL: _not yet deployed_
 

@@ -1,13 +1,11 @@
 import { NextResponse } from "next/server";
 import { orchestrateEventPlan } from "@/lib/agents/orchestrator";
-import { DemoLLMClient } from "@/lib/llm/demo";
-import { GeminiLLMClient } from "@/lib/llm/gemini";
-import { GroqLLMClient } from "@/lib/llm/groq";
+import { getLLMClient } from "@/lib/llm/provider";
 import { PlanInputSchema } from "@/lib/schemas/plan";
 import { checkRateLimit } from "@/lib/security/rateLimit";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 function getClientIp(request: Request): string {
   const forwarded = request.headers.get("x-forwarded-for");
@@ -65,23 +63,16 @@ export async function POST(request: Request): Promise<NextResponse> {
     );
   }
 
-  const groqKey = process.env.GROQ_API_KEY?.trim();
-  const geminiKey = process.env.GEMINI_API_KEY?.trim();
-  const effectiveGroqKey =
-    groqKey || (geminiKey?.startsWith("gsk_") ? geminiKey : undefined);
-  const effectiveGeminiKey =
-    geminiKey && !geminiKey.startsWith("gsk_") ? geminiKey : undefined;
-  const isDemo = !effectiveGroqKey && !effectiveGeminiKey;
-
   try {
-    const client = effectiveGroqKey
-      ? new GroqLLMClient(effectiveGroqKey, process.env.GROQ_MODEL)
-      : effectiveGeminiKey
-        ? new GeminiLLMClient(effectiveGeminiKey, process.env.GEMINI_MODEL)
-        : new DemoLLMClient();
+    const client = getLLMClient();
     const result = await orchestrateEventPlan(client, parsed.data, {
-      mode: isDemo ? "demo" : "ai",
+      mode: client.mode,
     });
+    const actualMode: "ai" | "demo" =
+      client.lastProvider === "demo" ? "demo" : client.mode;
+    if (result.metadata.mode !== actualMode) {
+      result.metadata.mode = actualMode;
+    }
     return NextResponse.json(result, { status: 200 });
   } catch (err) {
     console.error("[POST /api/plan] Pipeline error:", err);
