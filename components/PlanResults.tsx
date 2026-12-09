@@ -15,7 +15,28 @@ import {
 import { buildPlanPdf, buildPlanPdfFilename } from "@/lib/pdf/planPdf";
 import { ProgressBar } from "@/components/ui/ProgressBar";
 import { Table } from "@/components/ui/Table";
-import type { ChecklistItem, PlanResponse } from "@/lib/schemas/plan";
+import {
+  buildTaskPriorityMap,
+  computeDurationMinutes,
+  formatDurationLabel,
+  formatInr,
+  getChecklistPriority,
+  getEventLabel,
+  groupChecklistByStage,
+} from "@/lib/utils/planFormatting";
+import type { PlanResponse } from "@/lib/schemas/plan";
+
+let cachedFontBytes: ArrayBuffer | null = null;
+
+async function loadPdfFontBytes(): Promise<ArrayBuffer> {
+  if (cachedFontBytes) return cachedFontBytes;
+  const fontResponse = await fetch("/fonts/NotoSans-Regular.ttf");
+  if (!fontResponse.ok) {
+    throw new Error("Font unavailable");
+  }
+  cachedFontBytes = await fontResponse.arrayBuffer();
+  return cachedFontBytes;
+}
 
 interface PlanResultsProps {
   result: PlanResponse;
@@ -32,40 +53,9 @@ const TABS: Array<{ id: PlanTab; label: string }> = [
   { id: "audit", label: "Audit" },
 ];
 
-function formatInr(amount: number): string {
-  return `₹${amount.toLocaleString("en-IN")}`;
-}
-
-function computeDurationMinutes(start: string, end: string): number {
-  const [sh, sm] = start.split(":").map(Number);
-  const [eh, em] = end.split(":").map(Number);
-  if (
-    sh === undefined ||
-    sm === undefined ||
-    eh === undefined ||
-    em === undefined
-  ) {
-    return 0;
-  }
-  return Math.max(0, eh * 60 + em - (sh * 60 + sm));
-}
-
-function formatDurationPill(minutes: number): string {
-  if (minutes >= 60 && minutes % 60 === 0) {
-    return `${minutes / 60}h`;
-  }
-  if (minutes > 60) {
-    return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-  }
-  return `${minutes} min`;
-}
-
 function buildPlainTextSummary(result: PlanResponse): string {
   const lines: string[] = [];
-  const label =
-    result.input.eventType === "Other" && result.input.customEventName
-      ? result.input.customEventName
-      : result.input.eventType;
+  const label = getEventLabel(result.input);
 
   lines.push(`AI EVENT PLANNER — ${label}`);
   lines.push(
@@ -103,16 +93,6 @@ function buildPlainTextSummary(result: PlanResponse): string {
   return lines.join("\n");
 }
 
-function getItemPriority(
-  item: ChecklistItem,
-  taskPriorities: Map<string, "high" | "medium" | "low">
-): "High" | "Medium" | "Low" {
-  const mapped = taskPriorities.get(item.stage);
-  if (item.essential) return "High";
-  if (mapped === "low") return "Low";
-  return "Medium";
-}
-
 export function PlanResults({
   result,
   onEditBrief,
@@ -123,10 +103,7 @@ export function PlanResults({
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  const eventLabel =
-    result.input.eventType === "Other" && result.input.customEventName
-      ? result.input.customEventName
-      : result.input.eventType;
+  const eventLabel = getEventLabel(result.input);
 
   const totalAllocated = result.plan.budget_split.reduce(
     (sum, item) => sum + item.amount,
@@ -138,32 +115,8 @@ export function PlanResults({
     Boolean(checkedIds[c.id])
   ).length;
 
-  const taskPriorities = new Map<string, "high" | "medium" | "low">();
-  for (const t of result.mastermind.tasks) {
-    if (!taskPriorities.has(t.stage)) {
-      taskPriorities.set(t.stage, t.priority);
-    }
-  }
-
-  const checklistGroups: Array<{
-    title: string;
-    items: ChecklistItem[];
-  }> = [
-    {
-      title: "Before Event",
-      items: result.plan.checklist.filter(
-        (c) => c.stage === "Pre-Event" || c.stage === "Setup"
-      ),
-    },
-    {
-      title: "Event Day",
-      items: result.plan.checklist.filter((c) => c.stage === "During Event"),
-    },
-    {
-      title: "After Event",
-      items: result.plan.checklist.filter((c) => c.stage === "Post-Event"),
-    },
-  ];
+  const taskPriorities = buildTaskPriorityMap(result.mastermind.tasks);
+  const checklistGroups = groupChecklistByStage(result.plan.checklist);
 
   const toggleChecklistItem = (id: string) => {
     setCheckedIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -181,11 +134,7 @@ export function PlanResults({
   const handleDownloadPdf = async () => {
     setDownloadingPdf(true);
     try {
-      const fontResponse = await fetch("/fonts/NotoSans-Regular.ttf");
-      if (!fontResponse.ok) {
-        throw new Error("Font unavailable");
-      }
-      const fontBytes = await fontResponse.arrayBuffer();
+      const fontBytes = await loadPdfFontBytes();
       const pdfBytes = await buildPlanPdf(result, fontBytes);
       const blob = new Blob([new Uint8Array(pdfBytes)], {
         type: "application/pdf",
@@ -360,7 +309,7 @@ export function PlanResults({
                             {slot.time_start} – {slot.time_end}
                           </span>
                           <Badge variant="solid">
-                            {formatDurationPill(mins)}
+                            {formatDurationLabel(mins)}
                           </Badge>
                         </div>
                         <div>
@@ -523,7 +472,7 @@ export function PlanResults({
                         {group.items.map((item) => {
                           const checkboxId = `chk-${item.id}`;
                           const checked = Boolean(checkedIds[item.id]);
-                          const priority = getItemPriority(
+                          const priority = getChecklistPriority(
                             item,
                             taskPriorities
                           );

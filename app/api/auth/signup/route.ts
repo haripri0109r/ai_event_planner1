@@ -1,34 +1,19 @@
 import { NextResponse } from "next/server";
 import { hashPassword } from "@/lib/auth/password";
-import {
-  SESSION_COOKIE,
-  SESSION_TTL_SECONDS,
-  createSessionToken,
-} from "@/lib/auth/session";
+import { createSessionToken } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/prisma";
+import { attachSessionCookie, checkIpRateLimit } from "@/lib/http/request";
 import { SignupSchema } from "@/lib/schemas/auth";
-import { checkRateLimit } from "@/lib/security/rateLimit";
 
 export const runtime = "nodejs";
 
-function clientIp(request: Request): string {
-  return request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-}
-
 export async function POST(request: Request): Promise<NextResponse> {
-  const rate = checkRateLimit(`signup:${clientIp(request)}`);
-  if (!rate.allowed) {
-    return NextResponse.json(
-      {
-        error:
-          "Too many sign-up attempts. Please wait a minute and try again.",
-      },
-      {
-        status: 429,
-        headers: { "Retry-After": String(rate.retryAfterSeconds) },
-      }
-    );
-  }
+  const rateLimited = checkIpRateLimit(
+    request,
+    "signup",
+    "Too many sign-up attempts. Please wait a minute and try again."
+  );
+  if (rateLimited) return rateLimited;
 
   let body: unknown;
   try {
@@ -76,15 +61,10 @@ export async function POST(request: Request): Promise<NextResponse> {
       );
     }
 
-    const response = NextResponse.json({ ok: true }, { status: 201 });
-    response.cookies.set(SESSION_COOKIE, token, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      path: "/",
-      maxAge: SESSION_TTL_SECONDS,
-    });
-    return response;
+    return attachSessionCookie(
+      NextResponse.json({ ok: true }, { status: 201 }),
+      token
+    );
   } catch {
     return NextResponse.json(
       { error: "Unable to create account right now. Please try again later." },

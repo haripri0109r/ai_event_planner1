@@ -1,6 +1,15 @@
 import { PDFDocument, PageSizes, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
-import type { ChecklistItem, PlanResponse } from "@/lib/schemas/plan";
+import type { PlanResponse } from "@/lib/schemas/plan";
+import {
+  buildTaskPriorityMap,
+  computeDurationMinutes,
+  formatDurationLabel,
+  formatInr,
+  getChecklistPriority,
+  getEventLabel,
+  groupChecklistByStage,
+} from "@/lib/utils/planFormatting";
 
 const PAGE_WIDTH = PageSizes.A4[0]; // 595.28
 const PAGE_HEIGHT = PageSizes.A4[1]; // 841.89
@@ -13,40 +22,6 @@ const BLACK = rgb(0.04, 0.04, 0.04);
 const MUTED = rgb(0.25, 0.25, 0.27);
 const LIGHT_BG = rgb(0.96, 0.96, 0.96);
 const BORDER = rgb(0.82, 0.82, 0.84);
-
-function formatInr(amount: number): string {
-  return `₹${amount.toLocaleString("en-IN")}`;
-}
-
-function computeDurationMinutes(start: string, end: string): number {
-  const [sh, sm] = start.split(":").map(Number);
-  const [eh, em] = end.split(":").map(Number);
-  if (
-    sh === undefined ||
-    sm === undefined ||
-    eh === undefined ||
-    em === undefined
-  ) {
-    return 0;
-  }
-  return Math.max(0, eh * 60 + em - (sh * 60 + sm));
-}
-
-function formatDuration(minutes: number): string {
-  if (minutes >= 60 && minutes % 60 === 0) return `${minutes / 60}h`;
-  if (minutes > 60) return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-  return `${minutes}m`;
-}
-
-function getItemPriority(
-  item: ChecklistItem,
-  taskPriorities: Map<string, "high" | "medium" | "low">
-): "High" | "Medium" | "Low" {
-  const mapped = taskPriorities.get(item.stage);
-  if (item.essential) return "High";
-  if (mapped === "low") return "Low";
-  return "Medium";
-}
 
 function wrapText(
   text: string,
@@ -99,10 +74,7 @@ function wrapText(
 }
 
 export function buildPlanPdfFilename(result: PlanResponse): string {
-  const rawName =
-    result.input.eventType === "Other" && result.input.customEventName
-      ? result.input.customEventName
-      : result.input.eventType;
+  const rawName = getEventLabel(result.input);
   const slug =
     rawName
       .toLowerCase()
@@ -166,10 +138,7 @@ export async function buildPlanPdf(
   };
 
   // 1. Title block
-  const eventLabel =
-    result.input.eventType === "Other" && result.input.customEventName
-      ? result.input.customEventName
-      : result.input.eventType;
+  const eventLabel = getEventLabel(result.input);
   const titleLines = wrapText(eventLabel, font, 18, CONTENT_WIDTH);
   ensureSpace(titleLines.length * 22 + 44);
   drawTextLines(titleLines, MARGIN_X, y, 18, 22, BLACK);
@@ -313,7 +282,7 @@ export async function buildPlanPdf(
       return [
         `${slot.time_start}–${slot.time_end}`,
         slot.notes ? `${slot.title} — ${slot.notes}` : slot.title,
-        formatDuration(mins),
+        formatDurationLabel(mins, true),
         result.input.venue,
         slot.owner,
       ];
@@ -344,29 +313,8 @@ export async function buildPlanPdf(
 
   // 4. Checklist grouped by stage
   drawSectionHeading("Checklist");
-  const taskPriorities = new Map<string, "high" | "medium" | "low">();
-  for (const t of result.mastermind.tasks) {
-    if (!taskPriorities.has(t.stage)) {
-      taskPriorities.set(t.stage, t.priority);
-    }
-  }
-
-  const checklistGroups = [
-    {
-      title: "Before Event",
-      items: result.plan.checklist.filter(
-        (c) => c.stage === "Pre-Event" || c.stage === "Setup"
-      ),
-    },
-    {
-      title: "Event Day",
-      items: result.plan.checklist.filter((c) => c.stage === "During Event"),
-    },
-    {
-      title: "After Event",
-      items: result.plan.checklist.filter((c) => c.stage === "Post-Event"),
-    },
-  ];
+  const taskPriorities = buildTaskPriorityMap(result.mastermind.tasks);
+  const checklistGroups = groupChecklistByStage(result.plan.checklist);
 
   for (const group of checklistGroups) {
     ensureSpace(22);
@@ -393,7 +341,7 @@ export async function buildPlanPdf(
     }
 
     for (const item of group.items) {
-      const priority = getItemPriority(item, taskPriorities);
+      const priority = getChecklistPriority(item, taskPriorities);
       const lineText = `☐  ${item.item} [${priority} · ${item.owner}]`;
       const lines = wrapText(lineText, font, 9, CONTENT_WIDTH - 10);
       const needed = lines.length * 12 + 3;

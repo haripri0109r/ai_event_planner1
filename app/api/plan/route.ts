@@ -1,39 +1,19 @@
 import { NextResponse } from "next/server";
 import { orchestrateEventPlan } from "@/lib/agents/orchestrator";
+import { checkIpRateLimit } from "@/lib/http/request";
 import { getLLMClient } from "@/lib/llm/provider";
 import { PlanInputSchema } from "@/lib/schemas/plan";
-import { checkRateLimit } from "@/lib/security/rateLimit";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
 
-function getClientIp(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first;
-  }
-  const realIp = request.headers.get("x-real-ip")?.trim();
-  if (realIp) return realIp;
-  return "127.0.0.1";
-}
-
 export async function POST(request: Request): Promise<NextResponse> {
-  const ip = getClientIp(request);
-  const rate = checkRateLimit(ip);
-  if (!rate.allowed) {
-    return NextResponse.json(
-      {
-        error: `Rate limit exceeded. Please wait ${rate.retryAfterSeconds} seconds before trying again.`,
-      },
-      {
-        status: 429,
-        headers: {
-          "Retry-After": String(rate.retryAfterSeconds),
-        },
-      }
-    );
-  }
+  const rateLimited = checkIpRateLimit(
+    request,
+    "plan",
+    "Rate limit exceeded. Please wait {seconds} seconds before trying again."
+  );
+  if (rateLimited) return rateLimited;
 
   let rawBody: unknown;
   try {

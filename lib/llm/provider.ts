@@ -28,6 +28,7 @@ function classifyError(error: unknown): string {
 export class FailoverLLMClient implements LLMClient {
   readonly mode: "ai" | "demo";
   lastProvider: ProviderName | null = null;
+  private readonly failedProviders = new Set<ProviderName>();
 
   constructor(private readonly providers: ProviderEntry[]) {
     const hasRealProvider = providers.some((p) => p.name !== "demo");
@@ -36,14 +37,18 @@ export class FailoverLLMClient implements LLMClient {
 
   async generate(request: LLMRequest, signal?: AbortSignal): Promise<string> {
     for (const entry of this.providers) {
+      if (this.failedProviders.has(entry.name)) {
+        continue;
+      }
       try {
         const text = await entry.client.generate(request, signal);
         this.lastProvider = entry.name;
         return text;
       } catch (error: unknown) {
+        this.failedProviders.add(entry.name);
         const category = classifyError(error);
         console.warn(
-          `[LLM failover] Provider "${entry.name}" failed (${category}).`
+          `[LLM failover] Provider "${entry.name}" failed (${category}); skipping for remainder of request.`
         );
       }
     }
